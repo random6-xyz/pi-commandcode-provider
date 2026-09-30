@@ -16,13 +16,16 @@ import { describe, it } from "node:test"
 
 import {
   describeZdr,
+  isZdrExcludedModel,
   loadZdrSettings,
   readZdrSetting,
   resolveZdr,
   saveZdrSetting,
   zdrEnvVar,
   zdrHeaders,
+  zdrHeadersForModel,
 } from "../src/zdr.ts"
+import { MODEL_COSTS } from "../src/pricing.ts"
 
 async function isolated(run: (path: string, dir: string) => Promise<void>): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "pi-commandcode-zdr-"))
@@ -38,7 +41,10 @@ describe("zero data retention resolution", () => {
     assert.equal(zdrEnvVar({ CMD_ZDR: "1" }), "CMD_ZDR")
     assert.equal(zdrEnvVar({ COMMANDCODE_ZDR: "1" }), "COMMANDCODE_ZDR")
     assert.equal(zdrEnvVar({ CMD_ZDR: "1", COMMANDCODE_ZDR: "1" }), "CMD_ZDR")
-    for (const value of ["0", "true", "yes", " 1", "1 ", ""]) {
+    assert.equal(zdrEnvVar({ CMD_ZDR: "0" }), "CMD_ZDR")
+    assert.equal(zdrEnvVar({ COMMANDCODE_ZDR: "0" }), "COMMANDCODE_ZDR")
+    assert.equal(zdrEnvVar({ CMD_ZDR: "1", COMMANDCODE_ZDR: "0" }), "CMD_ZDR")
+    for (const value of ["true", "yes", " 1", "1 ", ""]) {
       assert.equal(zdrEnvVar({ CMD_ZDR: value }), undefined, `CMD_ZDR=${JSON.stringify(value)}`)
     }
   })
@@ -72,7 +78,20 @@ describe("zero data retention resolution", () => {
     })
   })
 
-  it("resolves settings, off, headers and their descriptions", () => {
+  it("lets an explicit environment opt-out beat a settings file that turns ZDR on", () => {
+    assert.deepEqual(resolveZdr({ commandcode: { enableZDR: true } }, { CMD_ZDR: "0" }), {
+      enabled: false,
+      source: "env",
+      envVar: "CMD_ZDR",
+    })
+    assert.deepEqual(resolveZdr({}, { COMMANDCODE_ZDR: "0" }), {
+      enabled: false,
+      source: "env",
+      envVar: "COMMANDCODE_ZDR",
+    })
+  })
+
+  it("resolves settings, the fork default, off, headers and their descriptions", () => {
     const settings = resolveZdr({ commandcode: { enableZDR: true } }, {})
     assert.deepEqual(settings, { enabled: true, source: "settings" })
     assert.deepEqual(zdrHeaders(settings), { "x-cmd-zdr": "1" })
@@ -81,10 +100,21 @@ describe("zero data retention resolution", () => {
     const env = resolveZdr({}, { COMMANDCODE_ZDR: "1" })
     assert.equal(describeZdr(env), "on (COMMANDCODE_ZDR)")
 
-    const off = resolveZdr({}, {})
-    assert.deepEqual(off, { enabled: false, source: "off" })
-    assert.equal(zdrHeaders(off), undefined)
-    assert.equal(describeZdr(off), "off")
+    // This fork requests ZDR unless something opts out explicitly.
+    const fallback = resolveZdr({}, {})
+    assert.deepEqual(fallback, { enabled: true, source: "default" })
+    assert.deepEqual(zdrHeaders(fallback), { "x-cmd-zdr": "1" })
+    assert.match(describeZdr(fallback), /^on \(fork default/)
+
+    const settingsOff = resolveZdr({ commandcode: { enableZDR: false } }, {})
+    assert.deepEqual(settingsOff, { enabled: false, source: "settings" })
+    assert.equal(zdrHeaders(settingsOff), undefined)
+    assert.match(describeZdr(settingsOff), /^off \(settings\.json/)
+
+    const envOff = resolveZdr({}, { CMD_ZDR: "0" })
+    assert.deepEqual(envOff, { enabled: false, source: "env", envVar: "CMD_ZDR" })
+    assert.equal(zdrHeaders(envOff), undefined)
+    assert.equal(describeZdr(envOff), "off (CMD_ZDR=0)")
   })
 })
 
@@ -240,5 +270,77 @@ describe("saving the settings.json opt-in", () => {
       assert.equal((await lstat(path)).isSymbolicLink(), true)
       await assert.rejects(() => stat(target))
     })
+  })
+})
+
+/**
+ * Locks the ZDR header policy to Command Code's model naming conventions and to
+ * the free models that carry no marker in their id.
+ *
+ * Contributor and free models are offered in exchange for data usage, so they
+ * must never receive the `x-cmd-zdr: 1` header.
+ */
+const ZDR_HEADERS = { "x-cmd-zdr": "1" }
+
+const EXCLUDED_MODEL_IDS = [
+  // Contributor models.
+  "meta/muse-spark-1.2-contributor",
+  "reflection/beam-contributor:free",
+  // Free models with a name marker.
+  "inclusionai/ling-3.1-flash:free",
+  "recursive/flint-v1.1:free",
+  "poolside/laguna-s-2.1-free",
+  // Free models without a name marker (see the "Free models" section of pricing).
+  "stealth/space-bunny-alpha",
+]
+
+const INCLUDED_MODEL_IDS = [
+  "deepseek/deepseek-v4-pro",
+  "inclusionai/ling-3.1-flash",
+  "gpt-5.6-luna",
+  "meta/muse-spark-1.3",
+  "poolside/laguna-s-2.1",
+]
+
+const FREE_PRICED_MODEL_IDS = Object.entries(MODEL_COSTS)
+  .filter(
+    ([, cost]) =>
+      cost.input === 0 && cost.output === 0 && cost.cacheRead === 0 && cost.cacheWrite === 0,
+  )
+  .map(([modelId]) => modelId)
+
+describe("ZDR model policy", () => {
+  it("excludes contributor and free models", () => {
+    for (const modelId of EXCLUDED_MODEL_IDS) {
+      assert.equal(isZdrExcludedModel(modelId), true, `${modelId} must be excluded from ZDR`)
+      assert.deepEqual(
+        zdrHeadersForModel(modelId, ZDR_HEADERS),
+        {},
+        `${modelId} must not send ZDR headers`,
+      )
+    }
+  })
+
+  it("keeps the ZDR header for paid models", () => {
+    for (const modelId of INCLUDED_MODEL_IDS) {
+      assert.equal(isZdrExcludedModel(modelId), false, `${modelId} must stay eligible for ZDR`)
+      assert.deepEqual(zdrHeadersForModel(modelId, ZDR_HEADERS), ZDR_HEADERS)
+    }
+  })
+
+  it("clears the header when ZDR is disabled", () => {
+    assert.deepEqual(zdrHeadersForModel("gpt-5.6-luna", undefined), {})
+    assert.deepEqual(zdrHeadersForModel("gpt-5.6-luna", {}), {})
+  })
+
+  it("excludes every zero-priced model from the pricing table", () => {
+    assert.ok(FREE_PRICED_MODEL_IDS.length > 0)
+    for (const modelId of FREE_PRICED_MODEL_IDS) {
+      assert.equal(
+        isZdrExcludedModel(modelId),
+        true,
+        `${modelId} is free-priced and must be excluded from ZDR`,
+      )
+    }
   })
 })

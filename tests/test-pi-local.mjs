@@ -34,6 +34,7 @@ const VETO_NEW_SESSION_EXT_PATH = resolve(__dirname, "fixtures", "veto-new-sessi
 const TEST_MODEL = "gpt-5.4"
 const CLAUDE_TEST_MODEL = "claude-sonnet-4-6"
 const RESPONSES_TEST_MODEL = "deepseek/deepseek-v4.1-flash-fast"
+const FREE_TEST_MODEL = "inclusionai/ling-3.1-flash:free"
 
 function findPiBinary() {
   if (process.env.PI_BIN) return process.env.PI_BIN
@@ -139,12 +140,12 @@ function modelCatalog() {
       supported_endpoints: ["/messages"],
     },
     {
-      id: "cc-second-model",
+      id: FREE_TEST_MODEL,
       object: "model",
       created: 1779824324,
       owned_by: "command-code",
-      name: "Qwen 3.7 Max",
-      context_length: 1_000_000,
+      name: "Ling 3.1 Flash (Free)",
+      context_length: 262_144,
       supported_endpoints: ["/chat/completions"],
     },
   ]
@@ -919,6 +920,8 @@ async function runRpcZdrCommand(timeoutMs = 30_000) {
   try {
     // Wait for the cached catalog so the command can re-register.
     await prompt("/commandcode-status", (event) => /model count: 3/.test(event.message ?? ""))
+    assert.equal(await nextRequestHeader(), "1", "this fork requests ZDR by default")
+    assert.match(await command("/commandcode-zdr off"), /off/)
     assert.equal(await nextRequestHeader(), undefined)
     assert.match(await command("/commandcode-zdr on"), /on \(settings\.json/)
     assert.equal(await nextRequestHeader(), "1")
@@ -1523,7 +1526,7 @@ export default async function (pi) {
   assert.equal(recoveryList.code, 0, recoveryList.stderr)
   const recoveryOutput = recoveryList.stdout || recoveryList.stderr
   assert.match(recoveryOutput, /gpt-5\.4/)
-  assert.match(recoveryOutput, /cc-second-model/)
+  assert.match(recoveryOutput, /ling-3\.1-flash:free/)
   assert.doesNotMatch(recoveryList.stderr, /no valid cached catalog/)
   assert.doesNotMatch(recoveryList.stderr, /Failed to load extension/)
   assert.equal(modelListRequestCount, 1)
@@ -1536,7 +1539,7 @@ export default async function (pi) {
   const listOutput = list.stdout || list.stderr
   assert.match(listOutput, /commandcode/)
   assert.match(listOutput, /gpt-5\.4/)
-  assert.match(listOutput, /cc-second-model/)
+  assert.match(listOutput, /ling-3\.1-flash:free/)
   assert.equal(modelListRequestCount, 1)
   assert.doesNotThrow(() => accessSync(modelsCachePath, constants.R_OK))
 
@@ -1549,7 +1552,7 @@ export default async function (pi) {
   assert.equal(offlineList.code, 0, offlineList.stderr)
   const offlineListOutput = offlineList.stdout || offlineList.stderr
   assert.match(offlineListOutput, /gpt-5\.4/)
-  assert.match(offlineListOutput, /cc-second-model/)
+  assert.match(offlineListOutput, /ling-3\.1-flash:free/)
   assert.doesNotMatch(offlineList.stderr, /\[commandcode\]|Using the cached catalog/)
 
   console.log("[pi-local] use a cached model while model discovery is offline")
@@ -1745,6 +1748,27 @@ export default async function (pi) {
     if (zdrProject) rmSync(zdrProject, { recursive: true, force: true })
     writeFileSync(settingsFilePath, JSON.stringify(baseSettings))
   }
+
+  console.log("[pi-local] ZDR is withheld from free models")
+  requestCount = 0
+  const freePrint = await runPi(
+    [
+      "--no-extensions",
+      "-e",
+      EXT_PATH,
+      "-p",
+      "say mock token",
+      "--provider",
+      "commandcode",
+      "--model",
+      FREE_TEST_MODEL,
+    ],
+    30_000,
+  )
+  assert.equal(freePrint.code, 0, freePrint.stderr)
+  assert.match(freePrint.stdout, /mock-pi-ok/)
+  assert.equal(requestCount, 1)
+  assert.equal(lastRequestHeaders["x-cmd-zdr"], undefined)
 
   console.log("[pi-local] denied Provider API access never retries generate")
   requestCount = 0

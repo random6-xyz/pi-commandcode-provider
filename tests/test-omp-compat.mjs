@@ -356,16 +356,16 @@ try {
   assert.ok(Array.isArray(lastRequestBody?.messages))
 
   // The settings.json opt-in is pi-only. OMP keeps the environment contract, so
-  // a settings.json left behind by a pi install must not turn ZDR on there;
-  // CMD_ZDR=1 stays the control that still works.
-  console.log("[omp-compat] a leftover settings.json does not enable ZDR")
+  // a settings.json left behind by a pi install is not consulted; the fork
+  // default still requests ZDR and CMD_ZDR=0/1 stay the controls that work.
+  console.log("[omp-compat] a leftover settings.json does not turn ZDR off")
   const zdrOffEnv = { CMD_ZDR: undefined, COMMANDCODE_ZDR: undefined }
   // A native OMP config keeps OMP from migrating the legacy settings.json out
   // of the way, so the leftover file really is there when OMP starts.
   writeFileSync(join(agentDir, "config.yml"), "{}\n", { flag: "wx" })
   writeFileSync(
     join(agentDir, "settings.json"),
-    JSON.stringify({ commandcode: { enableZDR: true } }),
+    JSON.stringify({ commandcode: { enableZDR: false } }),
     "utf8",
   )
   requestCount = 0
@@ -377,9 +377,23 @@ try {
   assert.equal(requestCount, 1)
   assert.equal(
     JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf8")).commandcode.enableZDR,
-    true,
+    false,
     "the leftover settings.json must still be present to prove OMP ignored it",
   )
+  assert.equal(
+    lastRequestHeaders["x-cmd-zdr"],
+    "1",
+    "OMP must ignore the pi settings file and keep requesting ZDR by fork default",
+  )
+
+  console.log("[omp-compat] CMD_ZDR=0 opts out of ZDR on OMP")
+  requestCount = 0
+  skillDescriptionRequestCount = 0
+  lastRequestHeaders = {}
+  const envNoZdr = await runOmp(chatArgs, { env: { ...zdrOffEnv, CMD_ZDR: "0" } })
+  assert.equal(envNoZdr.code, 0, envNoZdr.stderr)
+  assert.match(envNoZdr.stdout, /mock-omp-ok/)
+  assert.equal(requestCount, 1)
   assert.equal(lastRequestHeaders["x-cmd-zdr"], undefined)
 
   console.log("[omp-compat] CMD_ZDR=1 still enables ZDR on OMP")

@@ -55,6 +55,7 @@ import {
   resolveZdr,
   saveZdrSetting,
   zdrHeaders,
+  zdrHeadersForModel,
   type ZdrState,
 } from "./src/zdr.ts"
 import {
@@ -214,7 +215,10 @@ function createProviderConfig(
     apiKey: providerApiKey(),
     api: COMMAND_CODE_API,
     streamSimple: streamCommandCode,
-    headers: registeredHeaders,
+    // This fork attaches the ZDR header per model below instead of provider-
+    // wide, so contributor and free models never receive it; an empty object
+    // clears a previously registered provider-wide header.
+    headers: {},
     // Same alpha endpoints and credentials as the /commandcode-quota command.
     usage: createCommandCodeUsageProvider({
       apiBase: quotaApiBase(apiBase),
@@ -241,7 +245,7 @@ function createProviderConfig(
       },
       contextWindow: model.contextWindow,
       maxTokens: model.maxTokens,
-      headers: registeredHeaders,
+      headers: zdrHeadersForModel(model.id, registeredHeaders),
       compat: { ...compatForModel(model), commandCodeWire: model.api },
     })),
   }
@@ -523,12 +527,21 @@ export default async function (pi: ExtensionAPI) {
       }
       // The environment wins at resolution time, so refuse instead of writing a
       // setting that would not take effect.
-      if (choice === "off" && zdr.source === "env") {
-        ctx.ui.notify(
-          `Zero data retention is forced on by ${zdr.envVar ?? "the environment"}. Unset that variable to disable it.`,
-          "warning",
-        )
-        return
+      if (zdr.source === "env") {
+        if (choice === "off" && zdr.enabled) {
+          ctx.ui.notify(
+            `Zero data retention is forced on by ${zdr.envVar ?? "the environment"}. Unset that variable to disable it.`,
+            "warning",
+          )
+          return
+        }
+        if (choice === "on" && !zdr.enabled) {
+          ctx.ui.notify(
+            `Zero data retention is forced off by ${zdr.envVar ?? "the environment"}=0. Unset that variable to enable it.`,
+            "warning",
+          )
+          return
+        }
       }
       await ctx.waitForIdle?.()
       let written: unknown

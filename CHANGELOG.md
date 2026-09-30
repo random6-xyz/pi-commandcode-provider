@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Send the zero-data-retention header by default (`CMD_ZDR=0` opts out) and withhold it from contributor and free models, which are offered in exchange for data usage.
+
 ## 0.8.11 - 2026-12-18
 
 - Send `CommandCode-Session-Id` on Provider API Chat Completions, Responses and Messages requests. Keep the active conversation ID through compaction and use a temporary ID for early calls from sibling extensions when no other usable ID is available. Command Code requires the header for GOAT, Pro and Max accounts starting December 23 at 00:00 UTC. ([#252](https://github.com/patlux/pi-commandcode-provider/issues/252), [#253](https://github.com/patlux/pi-commandcode-provider/pull/253))
